@@ -153,7 +153,16 @@ export function useTask() {
     ) : null,
   };
 }
-export function check(result: { error: { message?: string } | null }) {
+export function check(result: {
+  error: { message?: string; code?: string } | null;
+}) {
+  if (
+    result.error?.code === "INVALID_ORIGIN" ||
+    result.error?.code === "INVALID_CALLBACK_URL"
+  )
+    throw Error(
+      "This build is not approved by the sign-in service. Use compatible Expo Go or ask the QA owner to approve the app scheme.",
+    );
   if (result.error)
     throw Error(result.error.message || "Request failed. Please try again.");
 }

@@ -1,6 +1,7 @@
 import { useConvexAuth } from "convex/react";
 import { useLocalSearchParams } from "expo-router";
-import { connection } from "../src/client";
+import { QaPlayer, VerifyEmail } from "../src/QaPlayer";
+import { connection, qaSite } from "../src/client";
 import { Account } from "../src/Account";
 import { Phone } from "../src/Phone";
 import { Page, Button } from "../src/ui";
@@ -29,6 +30,8 @@ export default function Home() {
       />
     );
   const user = session.data.user;
+  if (qaSite && !user.emailVerified)
+    return <VerifyEmail auth={auth} email={user.email} />;
   if (!user.emailVerified)
     return (
       <Page
@@ -38,7 +41,7 @@ export default function Home() {
         <Button label="Sign out" onPress={() => auth.signOut()} />
       </Page>
     );
-  if (!user.phoneNumberVerified) return <Phone auth={auth} />;
+  if (!qaSite && !user.phoneNumberVerified) return <Phone auth={auth} />;
   if (!isAuthenticated)
     return (
       <Page
@@ -48,6 +51,7 @@ export default function Home() {
         <Button label="Sign out" onPress={() => auth.signOut()} />
       </Page>
     );
+  if (qaSite) return <QaPlayer key={user.id} auth={auth} user={user} />;
   return (
     <Player key={user.id} auth={auth} name={user.name} email={user.email} />
   );
