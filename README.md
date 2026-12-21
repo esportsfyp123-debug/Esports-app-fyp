@@ -2,6 +2,14 @@
 
 An Expo SDK 54 player app with email verification, phone OTP, password recovery, authenticated profile editing and a personal dashboard. Better Auth stores sessions through Expo SecureStore. Convex checks both verification flags and derives profile ownership from the authenticated identity.
 
+## Shared QA client
+
+The pinned striped-dog-623 deployment uses its existing users, phoneOtp and storage APIs. Do not deploy the bundled standalone Convex functions to it. Its mail and SMS integrations are shared and can send real messages. Only use controlled recipients. The FYP_DELIVERY settings below apply exclusively to the standalone backend.
+
+Use compatible SDK 54 Expo Go for QA. The native esportsfyp scheme requires approval by the QA owner. After registration, request the email link and refresh verification in the app. Verify a Pakistani mobile number before creating a profile. Existing profiles need a verified phone. The supported game flags are CS2, CS 1.6, Valorant, FC and Tekken. Platform and self-rated skill stay in SecureStore per player on the device.
+
+Run npm start from the sprint checkout with the approved client pin. Do not run backend:dev for shared QA. For password recovery, open the Expo Go link or paste the original email link into the app. Never share reset links or store them in Git.
+
 ## Local checks
 
 Open this repository as its own workspace. Use Node 22.13+ and npm. Run commands from the directory containing this README.
@@ -15,7 +23,7 @@ npx expo export --platform android
 
 Tests use an in-memory Convex database with the Better Auth component and mocked delivery providers. No real messages are sent. Without an approved backend the app shows the development setup screen. An export bundles JavaScript and assets only.
 
-## Connect the reserved development deployment
+## Optional standalone development backend
 
 1. In the Convex dashboard confirm the deployment is labelled **Development**, belongs to the intended project, and is exclusively reserved for this FYP. A function sync replaces the active function set. Do not use a development deployment relied on by the live product team. Check its data and existing integrations first.
 2. Sign in with `npx convex login`. Save any prior anonymous local configuration separately. Copy `.env.example` to `.env.local` and substitute the verified deployment name in all three values. Put the same bare name (without the dev prefix) in `.approved-dev`. Both files are ignored. The pin checks consistency and cannot determine ownership or deployment class by itself.

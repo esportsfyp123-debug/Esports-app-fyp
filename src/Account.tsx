@@ -4,7 +4,9 @@ import type { Auth } from "./client";
 
 import { AccountForm } from "./AccountForm";
 type Mode = "login" | "register" | "forgot" | "verify";
-const callbackURL = "esportsfyp://";
+import { qaSite } from "./client";
+import { resetOptions, verificationOptions } from "./links";
+import { recoveryToken } from "./qa";
 export function Account({
   auth,
   initialNotice = "",
@@ -12,6 +14,8 @@ export function Account({
   auth: Auth;
   initialNotice?: string;
 }) {
+  const [link, setLink] = useState(""),
+    [token, setToken] = useState("");
   const [mode, setMode] = useState<Mode>("login");
   const [name, setName] = useState(""),
     [address, setEmail] = useState(""),
@@ -21,6 +25,8 @@ export function Account({
   const [intro, setIntro] = useState(initialNotice);
   function change(next: typeof mode) {
     setMode(next);
+    setLink("");
+    setToken("");
     setPassword("");
     setNotice("");
     setIntro("");
@@ -36,7 +42,7 @@ export function Account({
           email,
           password,
           name: name.trim(),
-          callbackURL,
+          ...verificationOptions(),
         }),
       );
       change("verify");
@@ -44,15 +50,21 @@ export function Account({
       check(
         await auth.requestPasswordReset({
           email,
-          redirectTo: "esportsfyp://reset-password",
+          ...resetOptions(),
         }),
       );
       setNotice("If your account exists, check your inbox for a reset link.");
     } else if (mode === "verify") {
-      check(await auth.sendVerificationEmail({ email, callbackURL }));
+      check(
+        await auth.sendVerificationEmail({ email, ...verificationOptions() }),
+      );
       setNotice("Check your inbox for a new link.");
     } else {
-      const result = await auth.signIn.email({ email, password, callbackURL });
+      const result = await auth.signIn.email({
+        email,
+        password,
+        ...verificationOptions(),
+      });
       if (result.error?.code === "EMAIL_NOT_VERIFIED") {
         change("verify");
         return;
@@ -60,8 +72,30 @@ export function Account({
       check(result);
     }
   }
+  if (token)
+    return <Password auth={auth} token={token} back={() => change("login")} />;
   return (
     <AccountForm
+      extra={
+        qaSite && mode === "forgot" ? (
+          <>
+            {" "}
+            <Field
+              label="Or paste the original reset link from your email"
+              secureTextEntry
+              value={link}
+              onChangeText={setLink}
+            />
+            <Button
+              label="Use reset link"
+              disabled={!link || busy}
+              onPress={() =>
+                run(async () => setToken(recoveryToken(link, qaSite!)))
+              }
+            />
+          </>
+        ) : null
+      }
       mode={mode}
       intro={intro}
       name={name}

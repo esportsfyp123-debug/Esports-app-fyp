@@ -13,8 +13,9 @@ function connect({ site, cloud }: { site: string; cloud: string }) {
       convexClient(),
       phoneNumberClient(),
       expoClient({
-        scheme: "esportsfyp",
-        storagePrefix: "esportsfyp",
+        scheme:
+          qaSite && Constants.appOwnership === "expo" ? "exp" : "esportsfyp",
+        storagePrefix: "esportsfyp_" + cloud.split("//")[1].split(".")[0],
         storage: SecureStore,
       }),
     ],
@@ -23,6 +24,10 @@ function connect({ site, cloud }: { site: string; cloud: string }) {
 }
 export type Auth = ReturnType<typeof connect>["auth"];
 const target = Constants.expoConfig?.extra?.backend;
+export const qaSite: string | undefined =
+  target?.cloud === "https://striped-dog-623.convex.cloud"
+    ? target.site
+    : undefined;
 export const connection = target ? connect(target) : null;
 import { useCallback } from "react";
 export function usePlayerAuth() {
