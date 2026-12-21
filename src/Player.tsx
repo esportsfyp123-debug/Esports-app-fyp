@@ -11,10 +11,24 @@ import type { FunctionReturnType } from "convex/server";
 type Profile = FunctionReturnType<typeof api.players.mine>;
 type Props = { auth: Auth; name: string; email: string };
 export function Player(props: Props) {
-  const { auth, email } = props;
   const player = useQuery(api.players.mine);
   const upload = useAction(api.players.upload);
-  const [screen, open] = useState<"home" | "edit" | "password">("home");
+  const save = useMutation(api.players.save);
+  return <Dashboard {...props} player={player} upload={upload} save={save} />;
+}
+import type { Form } from "./qa";
+type Actions = {
+  save: (data: Form) => Promise<unknown>;
+  upload: (data: { bytes: ArrayBuffer }) => Promise<unknown>;
+  shared?: boolean;
+};
+export function Dashboard(
+  props: Props & Actions & { player: Profile | undefined },
+) {
+  const { auth, email, player, upload } = props;
+  const [screen, open] = useState<"home" | "edit" | "password">(
+    props.shared && player === null ? "edit" : "home",
+  );
   const { run, busy, feedback } = useTask();
   const home = () => open("home");
   if (player === undefined)
@@ -25,7 +39,7 @@ export function Player(props: Props) {
     );
   if (screen === "password") return <Password auth={auth} back={home} />;
   if (!player || screen === "edit")
-    return <Editor player={player} {...props} back={home} />;
+    return <Editor {...props} player={player} back={home} />;
   return (
     <Page title={"Welcome, " + player.name} hint="Player dashboard">
       <PlayerCard player={player} email={email} />
@@ -67,9 +81,10 @@ function Editor({
   player,
   auth,
   name: initial,
+  save,
+  shared,
   back,
-}: Props & { player: Profile; back: () => void }) {
-  const save = useMutation(api.players.save);
+}: Props & Actions & { player: Profile; back: () => void }) {
   const [name, setName] = useState(player?.name ?? initial),
     [username, setUsername] = useState(player?.username ?? ""),
     [city, setCity] = useState(player?.city ?? "");
@@ -107,17 +122,23 @@ function Editor({
         onChangeText={setCity}
       />
       <Field
-        label="Gaming platform"
+        label={shared ? "Gaming platform (this device)" : "Gaming platform"}
         placeholder="PC, console or mobile"
         value={platform}
         onChangeText={setPlatform}
       />
       <Field
-        label="Favourite games (comma separated)"
+        label={
+          shared
+            ? "Games: CS2, CS 1.6, Valorant, FC, Tekken (comma separated)"
+            : "Favourite games (comma separated)"
+        }
         value={games}
         onChangeText={setGames}
       />
-      <Text style={s.label}>Skill level</Text>
+      <Text style={s.label}>
+        {shared ? "Skill level (this device)" : "Skill level"}
+      </Text>
       <View style={s.panel}>
         {(["Beginner", "Intermediate", "Advanced"] as const).map((item) => (
           <Button
