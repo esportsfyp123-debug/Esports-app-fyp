@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Esports FYP",
+    "slug": "esports-fyp",
+    "scheme": "esportsfyp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "dev.esportsfyp.player"
+    },
+    "android": {
+      "package": "dev.esportsfyp.player"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false,
+          "photosPermission": "Select a player photo."
+        }
+      ]
+    ]
+  }
+}
