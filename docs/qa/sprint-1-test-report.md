@@ -10,3 +10,8 @@
 | TC-013 | Sign-out endpoint succeeded. Protected screen navigation after logout remains untested | Partial |
 
 The invalid password warning is expected. Better Auth emitted a rate-limit index warning during expiry testing. Check query performance before load testing. Real delivery, native links, photo rendering and compatibility with shared QA remain unverified. See the [defect register](defect-register.md).
+
+## Shared QA adapter follow-up
+
+Eleven automated tests passed, including five client contract tests. A disposable account registered, signed out, signed in, retrieved a session and Convex token, read its identity and missing profile, then signed out via HTTP with Expo Go origin settings. This did not exercise a phone. No messages were requested. QA profile writes, real delivery and native device testing remain pending. The native origin was rejected (QA-03).
+Android and iOS JavaScript exports passed on SDK 54.0.37. Neither export installs an app or verifies a physical device.
