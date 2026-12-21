@@ -4,5 +4,5 @@ Use Node 22.13 or newer and run `npm ci` in the sprint checkout. Keep a separate
 
 For client configuration, use the names in .env.example and put the approved development name in .approved-dev. Keep both local settings and credentials out of Git. Never share a production API key. Verify both URLs against the dashboard before signing in.
 
-The shared QA service is reserved for connection checks only. Logging in can create sessions and registering a player changes records. Use the in-memory test suite for this review.
+Use only authorized disposable accounts on shared QA. Login creates sessions and registration changes records. Use the in-memory suite for automated testing. Never run a backend sync against shared QA.
 If Expo reads configuration before loading local settings, run `node --env-file=.env.local node_modules/expo/bin/cli export --platform android` from this checkout. A clean CI checkout has no pin and requires no credentials.

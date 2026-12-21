@@ -15,6 +15,7 @@ const hints = {
 };
 type Mode = keyof typeof titles;
 export function AccountForm({
+  extra,
   mode,
   intro,
   name,
@@ -28,6 +29,7 @@ export function AccountForm({
   submit,
   change,
 }: {
+  extra?: ReactNode;
   mode: Mode;
   intro: string;
   name: string;
@@ -80,6 +82,7 @@ export function AccountForm({
         disabled={busy}
         onPress={submit}
       />
+      {extra}
       {mode === "login" ? (
         <>
           <Button
