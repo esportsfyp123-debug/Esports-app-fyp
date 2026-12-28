@@ -1,0 +1,16 @@
+node_modules/
+.expo/
+.convex/
+.env*
+!.env.example
+dist/
+coverage/
+*.log
+*.tsbuildinfo
+*.jks
+*.p8
+*.p12
+credentials.json
+.approved-dev
+dist-verified/
+.sync-dev
