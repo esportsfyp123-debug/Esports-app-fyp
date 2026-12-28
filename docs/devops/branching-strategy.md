@@ -1,5 +1,16 @@
-# Integration sequence
+# Sprint delivery workflow
 
-Start Sprint-1 at the sprint-delivery root. Route foundation work through feature/app-foundation and EhteshanWork. Bring environment setup from HashirWork into Sprint-1 before authentication. Route feature/authentication through HassanWork. Integrate HasnainWork tests before the final HashirWork automation update.
+Start each Sprint-N from the latest sprint-delivery. Use the existing branch spelling on GitHub.
 
-Fast-forward each work branch from Sprint-1 before dependent work. Use merge commits for reviews. Preserve authored commits and keep the final Sprint-1 → sprint-delivery draft open for review. Never push directly to sprint-delivery.
+| Contributor | Work branch |
+| --- | --- |
+| Ehteshan | EhteshanWork |
+| Hassan | HassanWork |
+| Husnain | HusnainWork |
+| Hashir | HashirWork |
+
+1. Fast-forward the contributor's branch from Sprint-N before starting a task. If it has diverged, inspect unmerged work before synchronizing.
+2. Confirm the actual author and GitHub-linked email before committing. Check each outgoing commit with git log --format="%h %an <%ae> %s" origin/Sprint-N..HEAD. Branch ownership alone does not establish authorship. Each member should push with their own account for individual push attribution.
+3. Push to the member's work branch and open a pull request into Sprint-N. Preserve individual commits with a merge commit. Check the diff and CI results.
+4. Update docs/sprint-N with a PDF covering scope, contributors, tasks, PR references, test evidence, open defects and next steps. Route the report through its author's work branch.
+5. Review the integrated sprint and merge Sprint-N into sprint-delivery by pull request. Record the delivery PR in the sprint log. Keep incomplete device checks visible.

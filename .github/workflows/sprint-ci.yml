@@ -1,9 +1,9 @@
 name: Sprint checks
 on:
   push:
-    branches: [Sprint-1, EhteshanWork, HassanWork, HasnainWork, HashirWork, 'feature/**']
+    branches: [Sprint-1, EhteshanWork, HassanWork, HusnainWork, HashirWork, 'feature/**']
   pull_request:
-    branches: [Sprint-1, sprint-delivery, EhteshanWork, HassanWork, HasnainWork, HashirWork]
+    branches: [Sprint-1, sprint-delivery, EhteshanWork, HassanWork, HusnainWork, HashirWork]
 permissions:
   contents: read
 jobs:
