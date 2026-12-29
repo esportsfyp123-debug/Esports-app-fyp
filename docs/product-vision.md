@@ -1,4 +1,4 @@
-# Esports FYP
+# Esports app
 
 Players need a way to find suitable opponents and reserve gaming time. Start with a verified identity and editable player card. Add discovery and match rooms in Sprint 2, gaming zone booking in Sprint 3, then integrate and demonstrate the prototype in Sprint 4.
 
