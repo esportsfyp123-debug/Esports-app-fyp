@@ -1,4 +1,4 @@
-# Esports FYP · Sprint 1
+# Esports app · Sprint 1
 
 An Expo SDK 54 player app with email verification, phone OTP, password recovery, authenticated profile editing and a personal dashboard. Better Auth stores sessions through Expo SecureStore. Convex checks both verification flags and derives profile ownership from the authenticated identity.
 
@@ -8,7 +8,7 @@ The pinned striped-dog-623 deployment uses its existing users, phoneOtp and stor
 
 Use compatible SDK 54 Expo Go for QA. The native esportsfyp scheme requires approval by the QA owner. After registration, request the email link and refresh verification in the app. Verify a Pakistani mobile number before creating a profile. Existing profiles need a verified phone. The supported game flags are CS2, CS 1.6, Valorant, FC and Tekken. Platform and self-rated skill stay in SecureStore per player on the device.
 
-Run npm start from the sprint checkout with the approved client pin. Do not run backend:dev for shared QA. For password recovery, open the Expo Go link or paste the original email link into the app. Never share reset links or store them in Git.
+Run npm start from the sprint checkout with the approved client pin. Do not run backend:dev for shared QA. For password recovery, open the Expo Go link or paste the email link into the app. Never share reset links or store them in Git.
 
 ## Local checks
 
