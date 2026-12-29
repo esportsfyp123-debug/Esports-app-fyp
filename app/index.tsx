@@ -14,7 +14,7 @@ export default function Home() {
   const { error } = useLocalSearchParams<{ error: string }>();
   if (session.isPending)
     return (
-      <Page title="Esports FYP" hint="Restoring your session…">
+      <Page title="Esports app" hint="Restoring your session…">
         {null}
       </Page>
     );
