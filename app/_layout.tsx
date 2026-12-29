@@ -8,7 +8,7 @@ export default function Root() {
     return (
       <Page
         title="Development setup"
-        hint="Connect the approved Esports FYP development backend to enable sign-in. Setup instructions are in the project README."
+        hint="Connect the approved Esports app development backend to enable sign-in. Setup instructions are in the project README."
       >
         {null}
       </Page>

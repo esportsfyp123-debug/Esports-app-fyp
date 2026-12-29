@@ -13,7 +13,7 @@ Use two authorized QA players and dedicated test data. Record device, account ro
 | C | Try invalid dates and incomplete slots, then create a valid room | Invalid submissions fail and the valid room displays its roster |
 | D | Request a slot, reject it, then approve a separate valid request | Rejection leaves capacity unchanged and approval fills one slot |
 | E | Attempt duplicate, full, locked and unauthorized operations | No extra seats or unauthorized roster changes |
-| F | Check skill filters and applicable game requirements with two profiles | Results and eligibility follow the original game rules |
+| F | Check skill filters and applicable game requirements with two profiles | Results and eligibility follow the game rules |
 
 ## Scope regression evidence
 

@@ -54,7 +54,7 @@ export async function sms({
       sendernum: requireSetting("FYP_SENDER"),
       receivernum: phoneNumber,
       textmessage:
-        "Esports FYP verification code: " +
+        "Esports app verification code: " +
         code +
         ". Expires in 5 minutes. Do not share.",
     }),
