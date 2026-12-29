@@ -1,9 +1,9 @@
-# Review scenarios for the original MatchHai app
+# Review scenarios for the Esports app
 
 | ID | Player goal | Acceptance check |
 | --- | --- | --- |
 | P4 | Find an opponent | Use the Players segment, search a known handle, filter by game and clear filters. Inspect the returned profile. |
-| P5 | Compare skill | Check game-specific skill options and verify the returned profiles against their source ratings. |
+| P5 | Compare skill | Check game-specific skill options and verify the returned profiles against their recorded ratings. |
 | P6 | Host a session | Select a profile game and supported format. Reject invalid dates, then verify the saved title, time and slots for an approved test room. |
 | P7 | Request a seat | With a second verified profile, request an available slot. Confirm locked, full and expired rooms reject stale requests. |
 | P8 | Decide a request | An authorized captain can accept or decline. Another player cannot make that decision. |
