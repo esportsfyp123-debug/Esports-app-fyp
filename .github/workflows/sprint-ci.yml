@@ -25,7 +25,7 @@ jobs:
       - run: npm test
       - run: npx --no-install expo export --platform android --max-workers 2
 
-  matchhai:
+  mobile-app:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -35,14 +35,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        if: hashFiles('matchhai/package-lock.json') != ''
+        if: hashFiles('mobile-app/package-lock.json') != ''
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: matchhai/package-lock.json
-      - name: Verify original MatchHai package
-        if: hashFiles('matchhai/package-lock.json') != ''
-        working-directory: matchhai
+          cache-dependency-path: mobile-app/package-lock.json
+      - name: Verify Esports app package
+        if: hashFiles('mobile-app/package-lock.json') != ''
+        working-directory: mobile-app
         run: |
           npm ci
           npm run typecheck

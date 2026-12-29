@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const app = path.resolve(__dirname, "../matchhai/app");
+const app = path.resolve(__dirname, "../mobile-app/app");
 const screens = fs.readdirSync(app, { recursive: true })
   .map(f => f.replaceAll("\\", "/")).filter(f => /\.[jt]sx?$/.test(f));
 const read = f => fs.readFileSync(path.join(app, f), "utf8");

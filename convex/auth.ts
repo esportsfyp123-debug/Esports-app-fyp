@@ -22,12 +22,12 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
       sendResetPassword: ({ user, url }) =>
-        email(user.email, url, "Reset your Esports FYP password"),
+        email(user.email, url, "Reset your Esports app password"),
     },
     emailVerification: {
       sendOnSignUp: true,
       sendVerificationEmail: ({ user, url }) =>
-        email(user.email, url, "Verify your Esports FYP email"),
+        email(user.email, url, "Verify your Esports app email"),
     },
     rateLimit: {
       enabled: true,

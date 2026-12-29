@@ -1,5 +1,5 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": { "strict": true, "types": ["node", "vite/client"] },
-  "exclude": ["node_modules", "matchhai"]
+  "exclude": ["node_modules", "mobile-app"]
 }
