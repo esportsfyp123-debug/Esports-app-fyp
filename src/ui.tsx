@@ -54,7 +54,7 @@ export function Page({
               }}
             >
               <Ionicons name="game-controller" size={32} color={c.accent} />
-              <Text style={s.brand}>ESPORTS FYP</Text>
+              <Text style={s.brand}>ESPORTS APP</Text>
             </View>
             <Text accessibilityRole="header" style={s.title}>
               {title}
