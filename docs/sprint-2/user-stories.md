@@ -1,4 +1,4 @@
-# Review scenarios for the original MatchHai app
+# Review scenarios for the original Esports app
 
 | ID | Player goal | Acceptance check |
 | --- | --- | --- |
