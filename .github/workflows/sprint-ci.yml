@@ -1,9 +1,9 @@
 name: Sprint checks
 on:
   push:
-    branches: [Sprint-1, EhteshanWork, HassanWork, HusnainWork, HashirWork, 'feature/**']
+    branches: ['Sprint-[0-9]*', EhteshanWork, HassanWork, HusnainWork, HashirWork, 'feature/**']
   pull_request:
-    branches: [Sprint-1, sprint-delivery, EhteshanWork, HassanWork, HusnainWork, HashirWork]
+    branches: ['Sprint-[0-9]*', sprint-delivery, EhteshanWork, HassanWork, HusnainWork, HashirWork]
 permissions:
   contents: read
 jobs:
@@ -24,3 +24,35 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npx --no-install expo export --platform android --max-workers 2
+
+  matchhai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_PUBLIC_CONVEX_URL: https://striped-dog-623.convex.cloud
+      EXPO_PUBLIC_CONVEX_SITE_URL: https://striped-dog-623.convex.site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        if: hashFiles('matchhai/package-lock.json') != ''
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: matchhai/package-lock.json
+      - name: Verify original MatchHai package
+        if: hashFiles('matchhai/package-lock.json') != ''
+        working-directory: matchhai
+        run: |
+          npm ci
+          npm run typecheck
+          if [ -f ../scripts/check-sprint2-scope.cjs ]; then
+            node ../scripts/check-sprint2-scope.cjs
+          fi
+          if [ -d __tests__ ]; then
+            # The original card fixture uses 2026-12-10 as a future date.
+            npm test -- --runInBand --testPathIgnorePatterns=MatchroomCard.test.tsx
+            node -e "const config={...require('./jest.config.js'),fakeTimers:{enableGlobally:true,now:Date.parse('2026-06-03T12:00:00Z')}};require('jest').run(['--config',JSON.stringify(config),'--runInBand','--runTestsByPath','__tests__/ui/MatchroomCard.test.tsx'])"
+            npm run test:convex -- --testTimeout=60000
+          fi
+          npx --no-install expo export --platform android --max-workers 2
