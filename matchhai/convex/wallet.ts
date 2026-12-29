@@ -1,0 +1,919 @@
+import { query, mutation, internalMutation } from "./_generated/server";
+import { v } from "convex/values";
+import { authComponent } from "./auth";
+import { Id } from "./_generated/dataModel";
+import { notifySuperAdminsWithdrawalReviewNeeded, notifyZoneAdminWithdrawalRequested } from "./withdrawalNotifications";
+import { requireCurrentUser, requireSelf } from "./authz";
+
+const WALLET_HISTORY_SCAN_LIMIT = 500;
+
+async function getWalletUserRecord(
+  ctx: any,
+  userId?: Id<"users">,
+  options?: { allowInternalUserId?: boolean },
+) {
+  // Primary: Better Auth session lookup.
+  let authUser: Awaited<ReturnType<typeof authComponent.getAuthUser>> | null = null;
+  try {
+    authUser = await authComponent.getAuthUser(ctx);
+  } catch {
+    authUser = null;
+  }
+
+  if (authUser?.userId) {
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_authId", (q: any) => q.eq("authId", authUser.userId))
+      .unique();
+    if (user) return user;
+  }
+
+  // Fallback: Convex JWT identity with normalized candidates.
+  // Handles both stored forms: full "https://issuer|shortId" and plain "shortId".
+  // Required when Better Auth getAuthUser returns null but ctx.auth has a valid token.
+  const identity = await ctx.auth.getUserIdentity();
+  if (identity) {
+    const candidates = new Set<string>();
+    for (const raw of [identity.subject, identity.tokenIdentifier]) {
+      if (!raw) continue;
+      candidates.add(raw);
+      // tokenIdentifier is typically "https://issuer|shortId"; also try the shortId alone.
+      if (raw.includes("|")) {
+        const suffix = raw.split("|").pop();
+        if (suffix) candidates.add(suffix);
+      }
+    }
+    for (const candidate of candidates) {
+      const user = await ctx.db
+        .query("users")
+        .withIndex("by_authId", (q: any) => q.eq("authId", candidate))
+        .unique();
+      if (user) return user;
+    }
+  }
+
+  // Internal server calls: allow direct userId lookup when the caller has already
+  // verified the actor via requireCurrentUser / requireVerifiedActor.
+  if (userId && options?.allowInternalUserId) {
+    const user = await ctx.db.get(userId);
+    if (user) return user;
+  }
+
+  throw new Error("Authentication required.");
+}
+
+export async function interruptAccountDeletionForIncomingFunds(ctx: any, user: any, reason: string) {
+  const deletionStatus = String(user.accountDeletionStatus || "");
+  if (!["queued", "running", "completed"].includes(deletionStatus)) return {};
+  const job = user.accountDeletionJobId ? await ctx.db.get(user.accountDeletionJobId) : null;
+  const wasCompleted = deletionStatus === "completed";
+  const inPreflight = !wasCompleted && String(job?.stage || "").startsWith("preflight_");
+  const nextStatus = inPreflight || wasCompleted ? "blocked" : "failed";
+  const nextStage = wasCompleted ? "preflight_final" : String(job?.stage || user.accountDeletionStage || "preflight_basics");
+  const message = `Account deletion stopped because ${reason}. Settle the balance, then retry deletion.`;
+  if (job) {
+    await ctx.db.patch(job._id, {
+      status: nextStatus,
+      stage: nextStage,
+      error: message,
+      updatedAt: Date.now(),
+    });
+  }
+  return {
+    ...(inPreflight && job ? {
+      accountStatus: job.priorAccountStatus,
+      suspendedAt: job.priorSuspendedAt,
+      suspendedUntil: job.priorSuspendedUntil,
+      suspensionReason: job.priorSuspensionReason,
+      suspendedByAdminUserId: job.priorSuspendedByAdminUserId,
+    } : {
+      accountStatus: "suspended",
+      suspendedUntil: null,
+      suspensionReason: "account_deletion_requires_review",
+    }),
+    accountDeletionStatus: nextStatus,
+    accountDeletionStage: nextStage,
+    accountDeletionError: message,
+    accountDeletionUpdatedAt: Date.now(),
+  };
+}
+
+// ============================================
+// WALLET QUERIES
+// ============================================
+
+// Get wallet balance for a user
+export const getBalance = query({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const { user } = await requireCurrentUser(ctx);
+    return user?.walletBalance ?? 0;
+  },
+});
+
+export const getSummary = query({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const { user } = await requireCurrentUser(ctx);
+    return {
+      balance: user?.walletBalance ?? 0,
+      heldBalance: user?.walletHeldBalance ?? 0,
+    };
+  },
+});
+
+// List wallet transactions for a user
+export const listTransactions = query({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const { user } = await requireCurrentUser(ctx);
+    const rows = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_userId", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(200);
+    return rows.map((row: any) => {
+      const metadata = { ...(row.metadata || {}) };
+      delete metadata.accountNumberFull;
+      return { ...row, metadata };
+    });
+  },
+});
+
+function buildWalletHistoryRows(walletRows: any[], paymentRows: any[]) {
+  const paymentByReference = new Map<string, any>();
+  for (const row of paymentRows) {
+    paymentByReference.set(`easypaisa:${row.orderRefNum}`, row);
+  }
+
+  const consumedPaymentIds = new Set<string>();
+
+  const historyFromWallet = walletRows.map((row) => {
+    const metadata = (row.metadata || {}) as Record<string, any>;
+    const linkedPayment = row.reference ? paymentByReference.get(row.reference) : null;
+    if (linkedPayment?._id) {
+      consumedPaymentIds.add(String(linkedPayment._id));
+    }
+
+    let title = "Wallet transaction";
+    if (row.type === "deposit") title = "Wallet top-up";
+    if (metadata.source === "matchroom_completion_payout") title = "Venue payout";
+    if (row.type === "withdrawal") title = "Wallet payment";
+    if (row.type === "booking_payment") title = "Booking payment";
+    if (row.type === "refund") title = "Wallet refund";
+    if (row.type === "hold") title = "Reserved for booking";
+    if (row.type === "hold_release") title = "Booking reservation released";
+    if (row.type === "hold_capture") title = "Booking payment captured";
+
+    return {
+      id: `wallet:${String(row._id)}`,
+      source: "wallet",
+      title,
+      kind: row.type,
+      status: row.status,
+      amount: row.amount,
+      reference: row.reference || null,
+      createdAt: row.createdAt,
+      provider: linkedPayment?.provider || metadata.provider || null,
+      subtitle:
+        metadata.sourceLabel
+        || metadata.paymentMethod
+        || null,
+      support: {
+        walletTransactionId: String(row._id),
+        paymentTransactionId: linkedPayment ? String(linkedPayment._id) : metadata.transactionId || null,
+        orderRefNum: linkedPayment?.orderRefNum || metadata.orderRefNum || null,
+        providerReference: linkedPayment?.providerReference || metadata.providerReference || null,
+        callbackCount: linkedPayment?.callbackCount || 0,
+        paymentStatus: linkedPayment?.status || null,
+        paymentKind: linkedPayment?.kind || null,
+        paymentMethod: linkedPayment?.paymentMethod || metadata.paymentMethod || null,
+        lastError: linkedPayment?.lastError || null,
+        processedAt: linkedPayment?.processedAt || null,
+        checkoutPhoneMasked: linkedPayment?.providerPayload?.checkoutContext?.checkoutPhoneMasked || null,
+        phoneSource: linkedPayment?.providerPayload?.checkoutContext?.phoneSource || null,
+      },
+    };
+  });
+
+  const historyFromPayments = paymentRows
+    .filter((row) => !consumedPaymentIds.has(String(row._id)))
+    .map((row) => ({
+      id: `payment:${String(row._id)}`,
+      source: "payment",
+      title: row.kind === "wallet_topup" ? "Wallet top-up" : "Booking payment",
+      kind: row.kind,
+      status: row.status,
+      amount: row.amount,
+      reference: row.orderRefNum,
+      createdAt: row.createdAt,
+      provider: row.provider,
+      subtitle: row.paymentMethod || null,
+      support: {
+        walletTransactionId: null,
+        paymentTransactionId: String(row._id),
+        orderRefNum: row.orderRefNum,
+        providerReference: row.providerReference || null,
+        callbackCount: row.callbackCount || 0,
+        paymentStatus: row.status,
+        paymentKind: row.kind,
+        paymentMethod: row.paymentMethod || null,
+        lastError: row.lastError || null,
+        processedAt: row.processedAt || null,
+        checkoutPhoneMasked: row.providerPayload?.checkoutContext?.checkoutPhoneMasked || null,
+        phoneSource: row.providerPayload?.checkoutContext?.phoneSource || null,
+      },
+    }));
+
+  return [...historyFromWallet, ...historyFromPayments].sort(
+    (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0),
+  );
+}
+
+function matchesWalletHistoryFilters(row: any, filters?: any) {
+  if (!filters) return true;
+  const type = String(filters.type || "all");
+  if (type !== "all") {
+    const kind = String(row.kind || "");
+    const source = String(row.source || "");
+    const mappedType =
+      source === "payment" && kind === "wallet_topup" ? "topup"
+      : kind === "deposit" ? "topup"
+      : kind === "booking_payment" ? "booking_payment"
+      : kind === "hold" ? "hold"
+      : ["refund"].includes(kind) ? "refund"
+      : ["hold_release", "hold_capture"].includes(kind) ? "release_capture"
+      : kind === "withdrawal" ? "withdrawal"
+      : kind;
+    if (mappedType !== type) return false;
+  }
+  const status = String(filters.status || "all");
+  if (status !== "all") {
+    const rawStatus = String(row.status || "");
+    const mappedStatus =
+      rawStatus === "paid" || rawStatus === "completed" ? "successful"
+      : rawStatus === "created" || rawStatus === "redirected" || rawStatus === "token_received" ? "pending"
+      : rawStatus;
+    if (mappedStatus !== status) return false;
+  }
+
+  const createdAt = Number(row.createdAt || 0);
+  const dateRange = String(filters.dateRange || "all");
+  if (dateRange !== "all") {
+    const now = Date.now();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayStart = today.getTime();
+    if (dateRange === "today" && createdAt < todayStart) return false;
+    if (dateRange === "last_7_days" && createdAt < now - 7 * 24 * 60 * 60 * 1000) return false;
+    if (dateRange === "last_30_days" && createdAt < now - 30 * 24 * 60 * 60 * 1000) return false;
+  }
+
+  const amount = Math.abs(Number(row.amount || 0));
+  const amountRange = String(filters.amountRange || "all");
+  if (amountRange === "under_500" && !(amount < 500)) return false;
+  if (amountRange === "500_2000" && !(amount >= 500 && amount <= 2000)) return false;
+  if (amountRange === "2000_5000" && !(amount > 2000 && amount <= 5000)) return false;
+  if (amountRange === "above_5000" && !(amount > 5000)) return false;
+  return true;
+}
+
+export const listHistory = query({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const { user } = await requireCurrentUser(ctx);
+    const [walletRows, paymentRows] = await Promise.all([
+      ctx.db
+        .query("walletTransactions")
+        .withIndex("by_userId", (q) => q.eq("userId", user._id))
+        .collect(),
+      ctx.db
+        .query("paymentTransactions")
+        .withIndex("by_userId", (q) => q.eq("userId", user._id))
+        .collect(),
+    ]);
+
+    return buildWalletHistoryRows(walletRows, paymentRows);
+  },
+});
+
+export const listHistoryPage = query({
+  args: {
+    userId: v.id("users"),
+    limit: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    filters: v.optional(v.object({
+      type: v.optional(v.string()),
+      status: v.optional(v.string()),
+      dateRange: v.optional(v.string()),
+      amountRange: v.optional(v.string()),
+    })),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireCurrentUser(ctx);
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(args.limit || 20))));
+    const offset = Math.max(0, Number(args.cursor || 0) || 0);
+    const [walletRows, paymentRows] = await Promise.all([
+      ctx.db
+        .query("walletTransactions")
+        .withIndex("by_userId_and_createdAt", (q) => q.eq("userId", user._id))
+        .order("desc")
+        .take(WALLET_HISTORY_SCAN_LIMIT + 1),
+      ctx.db
+        .query("paymentTransactions")
+        .withIndex("by_userId_and_createdAt", (q) => q.eq("userId", user._id))
+        .order("desc")
+        .take(WALLET_HISTORY_SCAN_LIMIT + 1),
+    ]);
+    const truncated = walletRows.length > WALLET_HISTORY_SCAN_LIMIT || paymentRows.length > WALLET_HISTORY_SCAN_LIMIT;
+    const rows = buildWalletHistoryRows(
+      walletRows.slice(0, WALLET_HISTORY_SCAN_LIMIT),
+      paymentRows.slice(0, WALLET_HISTORY_SCAN_LIMIT),
+    )
+      .filter((row) => matchesWalletHistoryFilters(row, args.filters));
+    const page = rows.slice(offset, offset + limit);
+    const nextOffset = offset + page.length;
+    return {
+      page,
+      isDone: nextOffset >= rows.length,
+      continueCursor: nextOffset >= rows.length ? null : String(nextOffset),
+      total: rows.length,
+      truncated,
+      limitation: truncated
+        ? `History is limited to the most recent ${WALLET_HISTORY_SCAN_LIMIT} records per source.`
+        : "walletTransactions and paymentTransactions are merged after user-scoped reads to preserve existing transaction semantics.",
+    };
+  },
+});
+
+export const createZoneWithdrawalTransaction = mutation({
+  args: {
+    userId: v.id("users"),
+    zoneId: v.optional(v.string()),
+    branchId: v.string(),
+    branchName: v.string(),
+    amount: v.number(),
+    bankName: v.string(),
+    accountNumberMasked: v.string(),
+    accountNumberLast4: v.string(),
+    // Full payout account number. Persisted so the Super Admin who executes the
+    // bank transfer can read it on the review screen (Super-Admin-only surfaces).
+    // Never returned on zone/player-facing queries.
+    accountNumberFull: v.optional(v.string()),
+    ownerName: v.optional(v.string()),
+    ownerEmail: v.optional(v.string()),
+    venueName: v.optional(v.string()),
+    requestKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Withdrawal amount must be positive.");
+    }
+
+    const actor = await requireSelf(ctx, args.userId);
+    const user = actor.user;
+    const zone = args.zoneId
+      ? await ctx.db.get(args.zoneId as Id<"zones">)
+      : await ctx.db
+          .query("zones")
+          .withIndex("by_ownerUid", (q: any) => q.eq("ownerUid", user._id))
+          .unique();
+    if (!zone || String(zone.ownerUid || "") !== String(user._id)) {
+      throw new Error("Not authorized.");
+    }
+    const branch = Array.isArray((zone as any).branches)
+      ? (zone as any).branches.find((candidate: any, index: number) => {
+          const id = String(candidate?.id || candidate?.branchId || `branch_${index + 1}`).trim();
+          return id === String(args.branchId || "").trim();
+        })
+      : null;
+    if (!branch) {
+      throw new Error("Branch not found.");
+    }
+    const safeBranchName = String(
+      branch.branchDisplayName ||
+      branch.name ||
+      branch.areaLabel ||
+      args.branchName ||
+      "Branch",
+    ).trim();
+    const walletBalance = Number(user.walletBalance || 0);
+    const amount = Math.round(Number(args.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Withdrawal amount must be positive.");
+    }
+    if (walletBalance < amount) {
+      throw new Error("Withdrawal amount cannot exceed wallet balance.");
+    }
+    const accountNumberFull = String(args.accountNumberFull || "").trim().replace(/[^0-9 -]/g, "");
+    const compactAccountNumber = accountNumberFull.replace(/[\s-]/g, "");
+    if (compactAccountNumber.length < 6 || compactAccountNumber.length > 34) {
+      throw new Error("Please enter a valid account number.");
+    }
+    const accountNumberLast4 = compactAccountNumber.slice(-4);
+    const accountNumberMasked = `${"*".repeat(Math.max(2, compactAccountNumber.length - 4))}${accountNumberLast4}`;
+
+    const now = Date.now();
+    const suppliedRequestKey = String(args.requestKey || "").trim();
+    if (suppliedRequestKey && !/^[A-Za-z0-9:_-]{16,160}$/.test(suppliedRequestKey)) {
+      throw new Error("Withdrawal request identifier is invalid. Please reopen the form and try again.");
+    }
+    if (!suppliedRequestKey) {
+      const recentWithdrawals = await ctx.db
+        .query("walletTransactions")
+        .withIndex("by_userId_and_createdAt", (q) => q.eq("userId", user._id))
+        .order("desc")
+        .take(25);
+      const recentDuplicate = recentWithdrawals.find((transaction: any) => {
+        const metadata = transaction.metadata || {};
+        return transaction.type === "withdrawal"
+          && transaction.status === "pending"
+          && Number(transaction.createdAt || 0) >= now - 10 * 60 * 1000
+          && Number(transaction.amount) === amount
+          && String(metadata.zoneId || "") === String(zone._id)
+          && String(metadata.branchId || "") === String(args.branchId)
+          && String(metadata.bankName || "") === String(args.bankName || "").trim().slice(0, 80)
+          && String(metadata.accountNumberLast4 || "") === accountNumberLast4;
+      });
+      if (recentDuplicate) {
+        const metadata: any = recentDuplicate.metadata || {};
+        return {
+          reference: String(recentDuplicate.reference),
+          createdAt: recentDuplicate.createdAt,
+          walletBalance,
+          amount,
+          bankName: String(metadata.bankName || ""),
+          accountNumberMasked: String(metadata.accountNumberMasked || accountNumberMasked),
+          branchId: String(metadata.branchId || args.branchId),
+          branchName: String(metadata.branchName || safeBranchName),
+          ownerName: metadata.ownerName || user.fullName || user.username || null,
+          ownerEmail: metadata.ownerEmail || user.email || null,
+          venueName: metadata.venueName || zone.venueBrandName || zone.name || null,
+          zoneId: String(zone._id),
+        };
+      }
+    }
+    const legacyFingerprint = [
+      String(zone._id),
+      String(args.branchId),
+      String(amount),
+      String(args.bankName || "").trim().slice(0, 80),
+      accountNumberLast4,
+    ].join("|");
+    let legacyHash = 2166136261;
+    for (let index = 0; index < legacyFingerprint.length; index += 1) {
+      legacyHash ^= legacyFingerprint.charCodeAt(index);
+      legacyHash = Math.imul(legacyHash, 16777619);
+    }
+    const requestKey = suppliedRequestKey
+      || `legacy_${Math.floor(now / (10 * 60 * 1000))}_${(legacyHash >>> 0).toString(36)}`;
+    const reference = `zone_withdrawal:${String(user._id)}:${requestKey}`;
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", reference))
+      .first();
+    if (existing) {
+      const metadata: any = existing.metadata || {};
+      const matchesRequest =
+        String(existing.userId) === String(user._id)
+        && Number(existing.amount) === amount
+        && String(metadata.zoneId || "") === String(zone._id)
+        && String(metadata.branchId || "") === String(args.branchId)
+        && String(metadata.bankName || "") === String(args.bankName || "").trim().slice(0, 80)
+        && String(metadata.accountNumberLast4 || "") === accountNumberLast4;
+      if (!matchesRequest) {
+        throw new Error("This withdrawal request identifier was already used with different details.");
+      }
+      return {
+        reference,
+        createdAt: existing.createdAt,
+        walletBalance,
+        amount,
+        bankName: String(metadata.bankName || ""),
+        accountNumberMasked: String(metadata.accountNumberMasked || accountNumberMasked),
+        branchId: String(metadata.branchId || args.branchId),
+        branchName: String(metadata.branchName || safeBranchName),
+        ownerName: metadata.ownerName || user.fullName || user.username || null,
+        ownerEmail: metadata.ownerEmail || user.email || null,
+        venueName: metadata.venueName || zone.venueBrandName || zone.name || null,
+        zoneId: String(zone._id),
+      };
+    }
+    await ctx.db.patch(user._id, {
+      walletBalance: walletBalance - amount,
+      updatedAt: now,
+    });
+    const withdrawalId = await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "withdrawal",
+      amount,
+      status: "pending",
+      reference,
+      metadata: {
+        source: "zone_admin_withdrawal_request",
+        zoneId: String(zone._id),
+        branchId: args.branchId,
+        branchName: safeBranchName,
+        bankName: String(args.bankName || "").trim().slice(0, 80),
+        accountNumberMasked,
+        accountNumberLast4,
+        accountNumberFull,
+        ownerName: user.fullName || user.username || null,
+        ownerEmail: user.email || null,
+        venueName: zone.venueBrandName || zone.name || null,
+        fundsReservedAt: now,
+      },
+      createdAt: now,
+    });
+
+    await notifySuperAdminsWithdrawalReviewNeeded(ctx, { withdrawalId });
+    await notifyZoneAdminWithdrawalRequested(ctx, { withdrawalId, zoneAdminUserId: user._id });
+
+    return {
+      reference,
+      createdAt: now,
+      walletBalance: walletBalance - amount,
+      amount,
+      bankName: String(args.bankName || "").trim().slice(0, 80),
+      accountNumberMasked,
+      branchId: args.branchId,
+      branchName: safeBranchName,
+      ownerName: user.fullName || user.username || null,
+      ownerEmail: user.email || null,
+      venueName: zone.venueBrandName || zone.name || null,
+      zoneId: String(zone._id),
+    };
+  },
+});
+
+
+// ============================================
+// WALLET MUTATIONS
+// ============================================
+
+// Add funds to wallet (manual top-up)
+export const addFunds = internalMutation({
+  args: {
+    amount: v.number(),
+    userId: v.optional(v.id("users")),
+    // P1: reference is now REQUIRED for every money-moving credit. addFunds is
+    // only idempotent when a deterministic reference is supplied (dedupe via the
+    // walletTransactions.by_reference index). A missing reference previously fell
+    // back to "manual_topup", which is NOT unique and could double-credit on
+    // retry. Callers must pass a stable, deterministic reference
+    // (e.g. easypaisa:<orderRef>, venue_payout:<matchroomId>).
+    reference: v.string(),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Amount must be positive");
+    }
+
+    const reference = String(args.reference || "").trim();
+    if (!reference) {
+      throw new Error("addFunds requires a non-empty deterministic reference for idempotency.");
+    }
+
+    const user = await getWalletUserRecord(ctx, args.userId, { allowInternalUserId: true });
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", reference))
+      .take(1);
+    if (existing.length > 0) {
+      // Idempotent no-op: this credit was already applied under the same reference.
+      return { newBalance: user.walletBalance ?? 0 };
+    }
+
+    const currentBalance = user.walletBalance ?? 0;
+    const now = Date.now();
+    const deletionPatch = await interruptAccountDeletionForIncomingFunds(ctx, user, "new wallet funds arrived");
+
+    // Update user wallet balance
+    await ctx.db.patch(user._id, {
+      walletBalance: currentBalance + args.amount,
+      ...deletionPatch,
+      updatedAt: now,
+    });
+
+    // Create wallet transaction record
+    await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "deposit",
+      amount: args.amount,
+      status: "completed",
+      reference,
+      metadata: args.metadata,
+      createdAt: now,
+    });
+
+    return { newBalance: currentBalance + args.amount };
+  },
+});
+
+export const holdFunds = internalMutation({
+  args: {
+    amount: v.number(),
+    userId: v.optional(v.id("users")),
+    reference: v.string(),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Amount must be positive");
+    }
+
+    const user = await getWalletUserRecord(ctx, args.userId, { allowInternalUserId: true });
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", args.reference))
+      .take(1);
+    if (existing.length > 0) {
+      return {
+        newBalance: Number(user.walletBalance || 0),
+        heldBalance: Number(user.walletHeldBalance || 0),
+        alreadyApplied: true,
+      };
+    }
+
+    const currentBalance = Number(user.walletBalance || 0);
+    const currentHeldBalance = Number(user.walletHeldBalance || 0);
+    if (!Number.isFinite(currentBalance) || currentBalance < args.amount) {
+      throw new Error("Insufficient wallet balance. Please add funds from Wallet.");
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(user._id, {
+      walletBalance: currentBalance - args.amount,
+      walletHeldBalance: currentHeldBalance + args.amount,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "hold",
+      amount: args.amount,
+      status: "completed",
+      reference: args.reference,
+      metadata: args.metadata,
+      createdAt: now,
+    });
+
+    return {
+      newBalance: currentBalance - args.amount,
+      heldBalance: currentHeldBalance + args.amount,
+      alreadyApplied: false,
+    };
+  },
+});
+
+export const releaseHeldFunds = internalMutation({
+  args: {
+    amount: v.number(),
+    userId: v.optional(v.id("users")),
+    reference: v.string(),
+    originalHoldReference: v.string(),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Amount must be positive");
+    }
+
+    const user = await getWalletUserRecord(ctx, args.userId, { allowInternalUserId: true });
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", args.reference))
+      .take(1);
+    if (existing.length > 0) {
+      return {
+        newBalance: Number(user.walletBalance || 0),
+        heldBalance: Number(user.walletHeldBalance || 0),
+        alreadyApplied: true,
+      };
+    }
+
+    const currentBalance = Number(user.walletBalance || 0);
+    const currentHeldBalance = Number(user.walletHeldBalance || 0);
+    if (!Number.isFinite(currentHeldBalance) || currentHeldBalance < args.amount) {
+      throw new Error("Insufficient held wallet balance.");
+    }
+
+    const now = Date.now();
+    const deletionPatch = await interruptAccountDeletionForIncomingFunds(ctx, user, "held funds were released");
+    await ctx.db.patch(user._id, {
+      walletBalance: currentBalance + args.amount,
+      walletHeldBalance: currentHeldBalance - args.amount,
+      ...deletionPatch,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "hold_release",
+      amount: args.amount,
+      status: "completed",
+      reference: args.reference,
+      metadata: {
+        ...(args.metadata || {}),
+        originalHoldReference: args.originalHoldReference,
+      },
+      createdAt: now,
+    });
+
+    return {
+      newBalance: currentBalance + args.amount,
+      heldBalance: currentHeldBalance - args.amount,
+      alreadyApplied: false,
+    };
+  },
+});
+
+export const captureHeldFunds = internalMutation({
+  args: {
+    amount: v.number(),
+    userId: v.optional(v.id("users")),
+    reference: v.string(),
+    originalHoldReference: v.string(),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Amount must be positive");
+    }
+
+    const user = await getWalletUserRecord(ctx, args.userId, { allowInternalUserId: true });
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", args.reference))
+      .take(1);
+    if (existing.length > 0) {
+      return {
+        newBalance: Number(user.walletBalance || 0),
+        heldBalance: Number(user.walletHeldBalance || 0),
+        alreadyApplied: true,
+      };
+    }
+
+    const currentBalance = Number(user.walletBalance || 0);
+    const currentHeldBalance = Number(user.walletHeldBalance || 0);
+    if (!Number.isFinite(currentHeldBalance) || currentHeldBalance < args.amount) {
+      throw new Error("Insufficient held wallet balance.");
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(user._id, {
+      walletHeldBalance: currentHeldBalance - args.amount,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "hold_capture",
+      amount: args.amount,
+      status: "completed",
+      reference: args.reference,
+      metadata: {
+        ...(args.metadata || {}),
+        originalHoldReference: args.originalHoldReference,
+      },
+      createdAt: now,
+    });
+
+    return {
+      newBalance: currentBalance,
+      heldBalance: currentHeldBalance - args.amount,
+      alreadyApplied: false,
+    };
+  },
+});
+
+export const refundFunds = internalMutation({
+  args: {
+    amount: v.number(),
+    userId: v.optional(v.id("users")),
+    reference: v.string(),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) {
+      throw new Error("Amount must be positive");
+    }
+
+    const user = await getWalletUserRecord(ctx, args.userId, { allowInternalUserId: true });
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q) => q.eq("reference", args.reference))
+      .take(1);
+    if (existing.length > 0) {
+      return {
+        newBalance: Number(user.walletBalance || 0),
+        heldBalance: Number(user.walletHeldBalance || 0),
+        alreadyApplied: true,
+      };
+    }
+
+    const currentBalance = Number(user.walletBalance || 0);
+    const now = Date.now();
+    const deletionPatch = await interruptAccountDeletionForIncomingFunds(ctx, user, "a refund arrived");
+    await ctx.db.patch(user._id, {
+      walletBalance: currentBalance + args.amount,
+      ...deletionPatch,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert("walletTransactions", {
+      userId: user._id,
+      type: "refund",
+      amount: args.amount,
+      status: "completed",
+      reference: args.reference,
+      metadata: args.metadata,
+      createdAt: now,
+    });
+
+    return {
+      newBalance: currentBalance + args.amount,
+      heldBalance: Number(user.walletHeldBalance || 0),
+      alreadyApplied: false,
+    };
+  },
+});
+
+const deductFundsArgs = {
+    amount: v.number(),
+    metadata: v.optional(v.any()),
+    reference: v.optional(v.string()),
+    source: v.optional(v.string()),
+    userId: v.optional(v.id("users")),
+};
+
+export async function deductWalletFunds(
+  ctx: any,
+  args: {
+    amount: number;
+    metadata?: any;
+    reference?: string;
+    source?: string;
+    userId?: Id<"users">;
+  },
+  options?: { allowInternalUserId?: boolean },
+) {
+  if (args.amount <= 0) {
+    throw new Error("Amount must be positive");
+  }
+
+  const user = await getWalletUserRecord(ctx, args.userId, options);
+  const reference = args.reference || args.source || "payment";
+
+  if (reference) {
+    const existing = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_reference", (q: any) => q.eq("reference", reference))
+      .take(1);
+    if (existing.length > 0) {
+      return { newBalance: user.walletBalance ?? 0 };
+    }
+  }
+
+  const currentBalance = user.walletBalance ?? 0;
+  if (!Number.isFinite(currentBalance) || currentBalance < args.amount) {
+    throw new Error("Insufficient wallet balance. Please add funds from Wallet.");
+  }
+
+  const now = Date.now();
+
+  // Update user wallet balance
+  await ctx.db.patch(user._id, {
+    walletBalance: currentBalance - args.amount,
+    updatedAt: now,
+  });
+
+  // Create wallet transaction record
+  await ctx.db.insert("walletTransactions", {
+    userId: user._id,
+    type: "withdrawal",
+    amount: args.amount,
+    status: "completed",
+    reference,
+    metadata: args.metadata,
+    createdAt: now,
+  });
+
+  return { newBalance: currentBalance - args.amount };
+}
+
+// Deduct funds from wallet (for payments)
+export const deductFunds = mutation({
+  args: deductFundsArgs,
+  handler: async (ctx, args) => {
+    return await deductWalletFunds(ctx, args);
+  },
+});
+
+export const deductFundsInternal = internalMutation({
+  args: deductFundsArgs,
+  handler: async (ctx, args) => {
+    return await deductWalletFunds(ctx, args, { allowInternalUserId: true });
+  },
+});
